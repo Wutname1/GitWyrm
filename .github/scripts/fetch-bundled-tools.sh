@@ -87,7 +87,13 @@ echo "Unpacking git..."
 # its payload with solid LZMA, which gets the tree far smaller than passing
 # through an already-compressed zip (measured 21.9 MB vs 37 MB). git also cannot
 # run from inside an archive - it needs its real siblings on disk.
-unzip -q "$WORK/mingit.zip" -d "$DEST/git"
+# The windows-latest image no longer ships unzip in Git Bash; Windows' own
+# bsdtar reads zip files and is on every Windows 10+ machine.
+if command -v unzip >/dev/null 2>&1; then
+  unzip -q "$WORK/mingit.zip" -d "$DEST/git"
+else
+  /c/Windows/System32/tar.exe -xf "$WORK/mingit.zip" -C "$DEST/git"
+fi
 
 # ------------------------------------------------------------------ gpg (GnuPG)
 echo "Downloading $(basename "$PORTABLE_URL")"
