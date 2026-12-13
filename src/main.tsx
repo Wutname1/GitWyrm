@@ -41,6 +41,9 @@ try {
 // silently blanking the window. Mirror them into the app log so a bug report
 // always has a durable trace, not just a console the user can't reach.
 window.addEventListener('error', (e) => {
+  // The browser's note that a resize settled a frame late. Harmless, and not
+  // something the app can act on (GITWYRM-BACKEND-2A).
+  if (typeof e.message === 'string' && e.message.includes('ResizeObserver loop')) return
   const where = e.filename ? ` (${e.filename}:${e.lineno}:${e.colno})` : ''
   const line = `Uncaught error: ${describeError(e.error ?? e.message)}${where}`
   console.error(line)

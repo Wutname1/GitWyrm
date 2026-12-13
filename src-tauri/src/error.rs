@@ -65,6 +65,39 @@ fn corrupt_index_hint_for(message: &str) -> Option<String> {
     )
 }
 
+/// libgit2 will not apply a stash while the index holds staged changes
+/// ("N uncommitted changes exist in the index"; class=Stash, code=Uncommitted),
+/// where the git CLI would. Nothing is wrong: the user commits or unstages
+/// first (GITWYRM-BACKEND-2D).
+fn stash_staged_hint_for(message: &str) -> Option<String> {
+    let lowered = message.to_lowercase();
+    if !(lowered.contains("class=stash") && lowered.contains("code=uncommitted")) {
+        return None;
+    }
+    Some(STASH_STAGED_MESSAGE.to_string())
+}
+
+const STASH_STAGED_MESSAGE: &str =
+    "this stash can't be applied while you have staged changes. Commit or unstage them, then try again.";
+
+/// A file that was in the listing was gone by the time git opened it: a build
+/// tool's temporary file (NuGet's `packages.config.new.<time>`) created and
+/// removed in between (GITWYRM-BACKEND-2C). Trying again
+/// works. Only libgit2's own not-found wording on a file it was asked to open.
+fn vanished_file_hint_for(message: &str) -> Option<String> {
+    let lowered = message.to_lowercase();
+    if !(lowered.contains("could not find '")
+        && lowered.contains("to open")
+        && lowered.contains("code=notfound"))
+    {
+        return None;
+    }
+    Some(VANISHED_FILE_MESSAGE.to_string())
+}
+
+const VANISHED_FILE_MESSAGE: &str =
+    "a file changed while GitWyrm was reading it - another program created or removed it. Try again.";
+
 /// Turn a Windows file-lock refusal into something the user can act on.
 ///
 /// A checkout that has to remove a directory fails when anything else holds a
@@ -395,6 +428,14 @@ const EXPECTED: &[&str] = &[
     // account is the highest-volume genuine issue in this project
     // (GITWYRM-BACKEND-1V/1W, -27; contrast -26, which stays reportable).
     "requested url returned error: 403",
+    // Our own sentences for a stash refused over staged changes and a file that
+    // vanished mid-read (stash_staged_hint_for, vanished_file_hint_for).
+    "can't be applied while you have staged changes",
+    "a file changed while gitwyrm was reading it",
+    // `gh` failing to read GitHub's own error reply (an array where it expects
+    // an object). The request was refused; the wording is gh's parser, not ours
+    // (GITWYRM-BACKEND-2B).
+    "cannot unmarshal array into go value",
 ];
 
 fn is_expected(message: &str) -> bool {
@@ -430,7 +471,11 @@ impl Serialize for AppError {
         } else {
             None
         };
-        let message = lock.or_else(|| corrupt_index_hint_for(&raw)).unwrap_or(raw);
+        let message = lock
+            .or_else(|| corrupt_index_hint_for(&raw))
+            .or_else(|| stash_staged_hint_for(&raw))
+            .or_else(|| vanished_file_hint_for(&raw))
+            .unwrap_or(raw);
         // Tauri serializes command errors before returning them to the UI. Logging
         // at this boundary guarantees that an error shown to the user also has a
         // durable entry in the app log.
@@ -460,6 +505,25 @@ impl specta::Type for AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staged_stash_and_vanished_files_are_reworded_and_expected() {
+        let stash = stash_staged_hint_for(
+            "git error: 3 uncommitted changes exist in the index; class=Stash (19); code=Uncommitted (-22)",
+        )
+        .unwrap();
+        assert!(is_expected(&stash));
+        let gone = vanished_file_hint_for(
+            "git error: could not find 'C:/r/packages.config.new.1' to open: The system cannot find the file specified.
+; class=Os (2); code=NotFound (-3)",
+        )
+        .unwrap();
+        assert!(is_expected(&gone));
+        assert!(vanished_file_hint_for("could not find repository at 'C:/r'").is_none());
+        assert!(is_expected(
+            "GitHub CLI said: json: cannot unmarshal array into Go value of type struct { Message string; Errors json.RawMessage }"
+        ));
+    }
 
     #[test]
     fn no_op_fast_forwards_and_recycle_bin_refusals_are_expected() {
